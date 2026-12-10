@@ -28,6 +28,17 @@
 
 ---
 
+> [!NOTE]
+> **About this fork.** This is J Ray's fork of [GabeSud0/pokeplatinum-3ds](https://github.com/GabeSud0/pokeplatinum-3ds), forked at upstream commit `da0b86a` on 2026-12-10. It replaces our own Platinum 3DS repo as the base for this work, since that one doesn't build the decomp yet. All credit for the port goes to GabeSud0 and the upstream contributors, and the code stays under GPL-3.0 (see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md)).
+>
+> What we plan to change:
+> - Put useful UI in the extra widescreen space on the top screen.
+> - Fix the small boxes that show up at the end of the naming prompt's text box.
+> - Bottom-screen changes are low priority.
+>
+> No ROMs, ROM-derived assets or keys are committed here. You still need your own legally dumped copy of the game to build it.
+
+
 Pokémon Platinum 3DS is built from the
 [pret/pokeplatinum](https://github.com/pret/pokeplatinum) decompilation. It
 isn't an emulator and it isn't a remake: **the game's own code runs on the
