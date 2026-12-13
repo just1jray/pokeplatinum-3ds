@@ -4074,6 +4074,40 @@ static BOOL DrawObjs(const Engine *e, const ObjFrame *f, u32 dispcnt, int y, Obj
                     continue;
                 }
                 rgb = ObjPixel(e, obj, dispcnt, tx, ty, &alpha);
+                /* Each destination pixel maps ~5/4 source texels apart
+                 * (4/5 as wide). Nearest alone skips every fifth column
+                 * under an identity affine (0,1,2,3,5,…): an opaque
+                 * texel is missed and the pixel stays index 0 — the
+                 * trainer battle intro's Poké Ball went see-through in
+                 * places while it spun and grew. A second sample half a
+                 * step on (only when the nearest was inside the graphic)
+                 * catches the column nearest missed. */
+                if (!rgb) {
+                    s32 r2 = rel + 160;
+                    int tx2, ty2;
+
+                    if (obj->affine) {
+                        s32 dx2 = r2 - (obj->boxW / 2) * 256;
+                        s32 fx2 = ((obj->pa * dx2) >> 8) + obj->pb * dy;
+                        s32 fy2 = ((obj->pc * dx2) >> 8) + obj->pd * dy;
+
+                        tx2 = (fx2 >> 8) + obj->w / 2;
+                        ty2 = (fy2 >> 8) + obj->h / 2;
+                    } else {
+                        tx2 = r2 >> 8;
+                        ty2 = ly;
+                        if (obj->hflip) {
+                            tx2 = obj->w - 1 - tx2;
+                        }
+                        if (obj->vflip) {
+                            ty2 = obj->h - 1 - ty2;
+                        }
+                    }
+                    if (tx2 >= 0 && ty2 >= 0 && tx2 < obj->w && ty2 < obj->h &&
+                        (tx2 != tx || ty2 != ty)) {
+                        rgb = ObjPixel(e, obj, dispcnt, tx2, ty2, &alpha);
+                    }
+                }
                 if (rgb) {
                     PutObjPixel(obj, out, x, rgb, alpha);
                 }
