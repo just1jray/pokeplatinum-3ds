@@ -4081,36 +4081,38 @@ static BOOL DrawObjs(const Engine *e, const ObjFrame *f, u32 dispcnt, int y, Obj
                  * trainer battle intro's Poké Ball went see-through in
                  * places while it spun and grew. When the nearest hit is
                  * inside the graphic but clear, walk every source texel
-                 * (columns and, with a non-axis affine, rows) covered by
-                 * the dest pixel's squeeze span [rel − 160, rel + 160]
-                 * (halfway to the neighbouring dest samples), padded by
-                 * at most half a source texel so a unit-width column that
-                 * meets the span is included, and never past the next
-                 * dest sample. Take the first opaque texel. */
+                 * covered by the dest pixel's squeeze span
+                 * [rel − 160, rel + 160] (padded by at most half a source
+                 * texel, never past the next dest sample), and with
+                 * rotation also about half a source texel along the
+                 * affine's second axis (pb/pd). Take the first opaque. */
                 if (!rgb) {
                     /* Dest coverage in squeeze-rel: halfway to the
                      * neighbouring dest samples, [rel − 160, rel + 160].
                      * Source columns have unit width; pad by half a
                      * source texel so a column whose area meets that
                      * segment is included, without walking a full extra
-                     * pixel past the footprint. */
-                    int scale = 256;
-                    s32 pad, r0, r1;
-                    int tx0, ty0, tx1, ty1, n, i;
+                     * pixel past the footprint. With rotation the dest
+                     * pixel also covers about half a source texel along
+                     * the affine's second axis (pb/pd): walk that too. */
+                    int scale = 256, vscale = 256;
+                    s32 pad, vpad, r0, r1, dyMid, dy0, dy1;
+                    int n, nv, i, j;
 
                     if (obj->affine) {
                         scale = abs(obj->pa);
-                        if (abs(obj->pb) > scale) {
-                            scale = abs(obj->pb);
-                        }
                         if (abs(obj->pc) > scale) {
                             scale = abs(obj->pc);
                         }
-                        if (abs(obj->pd) > scale) {
-                            scale = abs(obj->pd);
+                        vscale = abs(obj->pb);
+                        if (abs(obj->pd) > vscale) {
+                            vscale = abs(obj->pd);
                         }
                         if (scale < 1) {
                             scale = 1;
+                        }
+                        if (vscale < 1) {
+                            vscale = 1;
                         }
                     }
                     pad = (128 * 256 + scale - 1) / scale;
@@ -4119,72 +4121,55 @@ static BOOL DrawObjs(const Engine *e, const ObjFrame *f, u32 dispcnt, int y, Obj
                     }
                     r0 = rel - 160 - pad;
                     r1 = rel + 160 + pad;
-                    if (obj->affine) {
-                        s32 dx0 = r0 - (obj->boxW / 2) * 256;
-                        s32 dx1 = r1 - (obj->boxW / 2) * 256;
-                        s32 fx0 = ((obj->pa * dx0) >> 8) + obj->pb * dy;
-                        s32 fy0 = ((obj->pc * dx0) >> 8) + obj->pd * dy;
-                        s32 fx1 = ((obj->pa * dx1) >> 8) + obj->pb * dy;
-                        s32 fy1 = ((obj->pc * dx1) >> 8) + obj->pd * dy;
-
-                        tx0 = (fx0 >> 8) + obj->w / 2;
-                        ty0 = (fy0 >> 8) + obj->h / 2;
-                        tx1 = (fx1 >> 8) + obj->w / 2;
-                        ty1 = (fy1 >> 8) + obj->h / 2;
-                    } else {
-                        tx0 = r0 >> 8;
-                        tx1 = r1 >> 8;
-                        ty0 = ty1 = ly;
-                        if (obj->hflip) {
-                            tx0 = obj->w - 1 - tx0;
-                            tx1 = obj->w - 1 - tx1;
-                        }
-                        if (obj->vflip) {
-                            ty0 = ty1 = obj->h - 1 - ly;
-                        }
+                    /* dy is whole pixels; pb*dy is 8.8. Half a source
+                     * texel along (pb,pd) is ±vpad in (dy << 8). */
+                    dyMid = dy * 256;
+                    vpad = (128 * 256 + vscale - 1) / vscale;
+                    if (vpad > 128) {
+                        vpad = 128;   /* at most half a dest pixel */
                     }
-                    n = abs(tx1 - tx0);
-                    if (abs(ty1 - ty0) > n) {
-                        n = abs(ty1 - ty0);
-                    }
-                    {
-                        int nRel = (r1 - r0) / 64;
-
-                        if (nRel > n) {
-                            n = nRel;
-                        }
-                    }
+                    dy0 = dyMid - (obj->affine ? vpad : 0);
+                    dy1 = dyMid + (obj->affine ? vpad : 0);
+                    n = (r1 - r0) / 64;
                     if (n < 1) {
                         n = 1;
                     }
-                    for (i = 0; i <= n; i++) {
+                    nv = obj->affine ? (dy1 - dy0) / 64 : 0;
+                    if (nv < 1) {
+                        nv = 1;
+                    }
+                    for (i = 0; i <= n && !rgb; i++) {
                         s32 r = r0 + (s32)(((s64)(r1 - r0) * i) / n);
-                        int tx2, ty2;
 
-                        if (obj->affine) {
-                            s32 dx2 = r - (obj->boxW / 2) * 256;
-                            s32 fx2 = ((obj->pa * dx2) >> 8) + obj->pb * dy;
-                            s32 fy2 = ((obj->pc * dx2) >> 8) + obj->pd * dy;
+                        for (j = 0; j <= nv; j++) {
+                            s32 dyFp = dy0 + (s32)(((s64)(dy1 - dy0) * j) / nv);
+                            int tx2, ty2;
 
-                            tx2 = (fx2 >> 8) + obj->w / 2;
-                            ty2 = (fy2 >> 8) + obj->h / 2;
-                        } else {
-                            tx2 = r >> 8;
-                            ty2 = ly;
-                            if (obj->hflip) {
-                                tx2 = obj->w - 1 - tx2;
+                            if (obj->affine) {
+                                s32 dx2 = r - (obj->boxW / 2) * 256;
+                                s32 fx2 = ((obj->pa * dx2) >> 8) + ((obj->pb * dyFp) >> 8);
+                                s32 fy2 = ((obj->pc * dx2) >> 8) + ((obj->pd * dyFp) >> 8);
+
+                                tx2 = (fx2 >> 8) + obj->w / 2;
+                                ty2 = (fy2 >> 8) + obj->h / 2;
+                            } else {
+                                tx2 = r >> 8;
+                                ty2 = ly;
+                                if (obj->hflip) {
+                                    tx2 = obj->w - 1 - tx2;
+                                }
+                                if (obj->vflip) {
+                                    ty2 = obj->h - 1 - ty2;
+                                }
                             }
-                            if (obj->vflip) {
-                                ty2 = obj->h - 1 - ty2;
+                            if (tx2 < 0 || ty2 < 0 || tx2 >= obj->w || ty2 >= obj->h ||
+                                (tx2 == tx && ty2 == ty)) {
+                                continue;
                             }
-                        }
-                        if (tx2 < 0 || ty2 < 0 || tx2 >= obj->w || ty2 >= obj->h ||
-                            (tx2 == tx && ty2 == ty)) {
-                            continue;
-                        }
-                        rgb = ObjPixel(e, obj, dispcnt, tx2, ty2, &alpha);
-                        if (rgb) {
-                            break;
+                            rgb = ObjPixel(e, obj, dispcnt, tx2, ty2, &alpha);
+                            if (rgb) {
+                                break;
+                            }
                         }
                     }
                 }

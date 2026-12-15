@@ -4317,14 +4317,25 @@ static void test_stretch_squeeze(void)
         }
     }
 
-    /* Rotated (~22°) and scaled+rotated checker: squeeze coverage must
-     * not leave clear holes between the first and last drawn pixel on
-     * each row inside the shape (Guard's model still saw single holes
-     * with a horizontal-only span walk). */
+    /* Rotated checker under squeeze: a horizontal-only span walk left
+     * single holes (Guard: OAM pa=pd=119, pb=48, pc=-48 at y55/y58).
+     * Also nearby angles/scales so one lucky matrix cannot hide gaps.
+     * MtxFx22 values are OAM 8.8 << 4 (G2_SetOBJAffine shifts them back). */
     {
         static u8 checker[4 * 32];
-        fx32 s22 = FX_SinIdx((22 * 0x10000) / 360), c22 = FX_CosIdx((22 * 0x10000) / 360);
-        MtxFx22 rotated, scaledRot;
+        /* OAM 8.8 entries, written through MtxFx22 as value << 4 */
+        static const s16 oamMats[][4] = {
+            { 119, 48, -48, 119 },   /* ~22°, the reproducing case */
+            { 118, 48, -48, 118 },
+            { 120, 48, -48, 120 },
+            { 119, 47, -47, 119 },
+            { 119, 49, -49, 119 },
+            { 237, 95, -95, 237 },   /* ~22° near identity scale */
+            { 178, 72, -72, 178 },   /* ~22° at ~0.75 */
+            { 89, 36, -36, 89 },     /* ~22° at ~0.375 */
+            { 192, 0, 0, 192 },      /* axis-aligned 0.75 */
+            { 128, 0, 0, 128 },
+        };
         int caseN, row, col, y;
 
         memset(checker, 0, sizeof(checker));
@@ -4341,18 +4352,16 @@ static void test_stretch_squeeze(void)
             }
         }
         GX_LoadOBJ(checker, 0, sizeof(checker));
-        MTX_Rot22(&rotated, s22, c22);
-        MTX_Rot22(&scaledRot, s22, c22);
-        MTX_ScaleApply22(&scaledRot, &scaledRot, 192, 192);
-        for (caseN = 0; caseN < 2; caseN++) {
-            MtxFx22 *matrix = caseN == 0 ? &rotated : &scaledRot;
+        for (caseN = 0; caseN < (int)(sizeof(oamMats) / sizeof(oamMats[0])); caseN++) {
+            MtxFx22 matrix = { (fx32)oamMats[caseN][0] << 4, (fx32)oamMats[caseN][1] << 4,
+                               (fx32)oamMats[caseN][2] << 4, (fx32)oamMats[caseN][3] << 4 };
             int rowGaps = 0;
 
             MI_CpuFillFast(oam, 0x0200, sizeof(oam));
             G2_SetOBJAttr(&oam[0], 100, 50, 0, GX_OAM_MODE_NORMAL, FALSE, GX_OAM_EFFECT_AFFINE,
                           GX_OAM_SHAPE_16x16, GX_OAM_COLORMODE_16, 0, 0, 0);
             G2_SetOBJEffect(&oam[0], GX_OAM_EFFECT_AFFINE, 0);
-            G2_SetOBJAffine((GXOamAffine *)&oam[0], matrix);
+            G2_SetOBJAffine((GXOamAffine *)&oam[0], &matrix);
             DC_FlushRange(oam, sizeof(oam));
             GX_LoadOAM(oam, 0, sizeof(oam));
             split.stretch = 1;
