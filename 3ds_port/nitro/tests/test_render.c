@@ -4265,14 +4265,14 @@ static void test_stretch_squeeze(void)
     }
     CHECK(first == 104 && last == 128);
 
-    /* Affine identity, odd columns opaque (a Poké Ball's fine vertical
-     * detail): squeeze's nearest alone skipped opaque source column 9
-     * (and 14…), leaving a two-pixel clear gap over the 3D. A second
-     * sample half a step on fills those. */
+    /* Affine OBJs, odd columns opaque (a Poké Ball's fine vertical
+     * detail): squeeze's nearest alone skips opaque source columns, so
+     * clear pixels sit between the first and last drawn on a stripe row.
+     * Coverage fill must clear those for identity and scaled matrices. */
     {
         static u8 stripes[4 * 32];
-        MtxFx22 identity = { FX32_ONE, 0, 0, FX32_ONE };
-        int doubleGaps = 0, row, col, shownCols = 0;
+        static const fx32 scales[] = { FX32_ONE, 192, 128 };
+        int s, row, col;
 
         memset(stripes, 0, sizeof(stripes));
         for (row = 0; row < 16; row++) {
@@ -4285,28 +4285,36 @@ static void test_stretch_squeeze(void)
             }
         }
         GX_LoadOBJ(stripes, 0, sizeof(stripes));
-        MI_CpuFillFast(oam, 0x0200, sizeof(oam));
-        G2_SetOBJAttr(&oam[0], 100, 50, 0, GX_OAM_MODE_NORMAL, FALSE, GX_OAM_EFFECT_AFFINE,
-                      GX_OAM_SHAPE_16x16, GX_OAM_COLORMODE_16, 0, 0, 0);
-        G2_SetOBJEffect(&oam[0], GX_OAM_EFFECT_AFFINE, 0);
-        G2_SetOBJAffine((GXOamAffine *)&oam[0], &identity);
-        DC_FlushRange(oam, sizeof(oam));
-        GX_LoadOAM(oam, 0, sizeof(oam));
-        split.stretch = 1;
-        memset(over, 0, sizeof(over));
-        NitroPort_Render2DSplit(0, under, &split);
-        for (x = 0; x < 256; x++) {
-            if (over[58 * 256 + x] & 0x8000) {
-                shownCols++;
+        for (s = 0; s < (int)(sizeof(scales) / sizeof(scales[0])); s++) {
+            MtxFx22 matrix = { scales[s], 0, 0, scales[s] };
+            int first = -1, last = -1, gaps = 0;
+
+            MI_CpuFillFast(oam, 0x0200, sizeof(oam));
+            G2_SetOBJAttr(&oam[0], 100, 50, 0, GX_OAM_MODE_NORMAL, FALSE, GX_OAM_EFFECT_AFFINE,
+                          GX_OAM_SHAPE_16x16, GX_OAM_COLORMODE_16, 0, 0, 0);
+            G2_SetOBJEffect(&oam[0], GX_OAM_EFFECT_AFFINE, 0);
+            G2_SetOBJAffine((GXOamAffine *)&oam[0], &matrix);
+            DC_FlushRange(oam, sizeof(oam));
+            GX_LoadOAM(oam, 0, sizeof(oam));
+            split.stretch = 1;
+            memset(over, 0, sizeof(over));
+            NitroPort_Render2DSplit(0, under, &split);
+            for (x = 0; x < 256; x++) {
+                if (over[58 * 256 + x] & 0x8000) {
+                    if (first < 0) {
+                        first = x;
+                    }
+                    last = x;
+                }
             }
-            if (x >= 1 && x < 254 && (over[58 * 256 + x - 1] & 0x8000) &&
-                !(over[58 * 256 + x] & 0x8000) && !(over[58 * 256 + x + 1] & 0x8000) &&
-                (over[58 * 256 + x + 2] & 0x8000)) {
-                doubleGaps++;
+            CHECK(first >= 0 && last >= first);
+            for (x = first; x <= last; x++) {
+                if (!(over[58 * 256 + x] & 0x8000)) {
+                    gaps++;
+                }
             }
+            CHECK(gaps == 0);
         }
-        CHECK(shownCols >= 7);
-        CHECK(doubleGaps == 0);
     }
 }
 
