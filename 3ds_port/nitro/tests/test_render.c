@@ -4316,6 +4316,71 @@ static void test_stretch_squeeze(void)
             CHECK(gaps == 0);
         }
     }
+
+    /* Rotated (~22°) and scaled+rotated checker: squeeze coverage must
+     * not leave clear holes between the first and last drawn pixel on
+     * each row inside the shape (Guard's model still saw single holes
+     * with a horizontal-only span walk). */
+    {
+        static u8 checker[4 * 32];
+        fx32 s22 = FX_SinIdx((22 * 0x10000) / 360), c22 = FX_CosIdx((22 * 0x10000) / 360);
+        MtxFx22 rotated, scaledRot;
+        int caseN, row, col, y;
+
+        memset(checker, 0, sizeof(checker));
+        for (row = 0; row < 16; row++) {
+            for (col = 0; col < 16; col++) {
+                if (((row ^ col) & 1) == 0) {
+                    int ti = (row / 8) * 2 + (col / 8);
+                    int lx = col & 7, ly = row & 7;
+                    int byte = ti * 32 + ly * 4 + (lx >> 1);
+                    int shift = (lx & 1) ? 4 : 0;
+
+                    checker[byte] = (u8)((checker[byte] & ~(0xF << shift)) | (1 << shift));
+                }
+            }
+        }
+        GX_LoadOBJ(checker, 0, sizeof(checker));
+        MTX_Rot22(&rotated, s22, c22);
+        MTX_Rot22(&scaledRot, s22, c22);
+        MTX_ScaleApply22(&scaledRot, &scaledRot, 192, 192);
+        for (caseN = 0; caseN < 2; caseN++) {
+            MtxFx22 *matrix = caseN == 0 ? &rotated : &scaledRot;
+            int rowGaps = 0;
+
+            MI_CpuFillFast(oam, 0x0200, sizeof(oam));
+            G2_SetOBJAttr(&oam[0], 100, 50, 0, GX_OAM_MODE_NORMAL, FALSE, GX_OAM_EFFECT_AFFINE,
+                          GX_OAM_SHAPE_16x16, GX_OAM_COLORMODE_16, 0, 0, 0);
+            G2_SetOBJEffect(&oam[0], GX_OAM_EFFECT_AFFINE, 0);
+            G2_SetOBJAffine((GXOamAffine *)&oam[0], matrix);
+            DC_FlushRange(oam, sizeof(oam));
+            GX_LoadOAM(oam, 0, sizeof(oam));
+            split.stretch = 1;
+            memset(over, 0, sizeof(over));
+            NitroPort_Render2DSplit(0, under, &split);
+            for (y = 50; y < 66; y++) {
+                int first = -1, last = -1;
+
+                for (x = 0; x < 256; x++) {
+                    if (over[y * 256 + x] & 0x8000) {
+                        if (first < 0) {
+                            first = x;
+                        }
+                        last = x;
+                    }
+                }
+                if (first < 0) {
+                    continue;
+                }
+                for (x = first; x <= last; x++) {
+                    if (!(over[y * 256 + x] & 0x8000)) {
+                        rowGaps++;
+                    }
+                }
+            }
+            CHECK(rowGaps == 0);
+        }
+    }
 }
 
 /* The grass's battle start (encounter_effect.c's ScreenSlice) on each
