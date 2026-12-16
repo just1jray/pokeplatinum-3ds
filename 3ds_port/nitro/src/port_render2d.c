@@ -4046,34 +4046,57 @@ static BOOL DrawObjs(const Engine *e, const ObjFrame *f, u32 dispcnt, int y, Obj
                 out->x1 = (short)x1;
             }
             for (x = x0; x < x1; x++) {
+                /* The pixel covers [rel - 160, rel + 160) of the box, in
+                 * 1/256 pixels from its left pixel's middle: one or two of
+                 * the pixels the DS would draw there (pixel k's middle at
+                 * k * 256). Drawn as the nearer of those that's shown, so
+                 * every pixel the DS shows lands in one drawn (no holes
+                 * where squeeze steps past a column) and nothing is drawn
+                 * the DS wouldn't show. */
                 s32 rel = mid + (x * 256 + 128 - mid) * 5 / 4 - 128 - obj->ox * 256;
-                int tx, ty, alpha;
-                u16 rgb;
+                int k0 = -((160 - rel) >> 8), k1 = -((-160 - rel) >> 8) - 1;
+                int ks[2], n = 0, i, alpha = 0;
+                u16 rgb = 0;
 
                 if (out->color[x] & OPAQUE) {
                     continue;
                 }
-                if (obj->affine) {
-                    s32 dx = rel - (obj->boxW / 2) * 256;
-                    s32 fx = ((obj->pa * dx) >> 8) + obj->pb * dy;
-                    s32 fy = ((obj->pc * dx) >> 8) + obj->pd * dy;
-
-                    tx = (fx >> 8) + obj->w / 2;
-                    ty = (fy >> 8) + obj->h / 2;
-                } else {
-                    tx = rel >> 8;
-                    ty = ly;
-                    if (obj->hflip) {
-                        tx = obj->w - 1 - tx;
-                    }
-                    if (obj->vflip) {
-                        ty = obj->h - 1 - ty;
-                    }
+                if (k0 < 0) {
+                    k0 = 0;
                 }
-                if (tx < 0 || ty < 0 || tx >= obj->w || ty >= obj->h) {
+                if (k1 > obj->boxW - 1) {
+                    k1 = obj->boxW - 1;
+                }
+                if (k0 > k1) {
                     continue;
                 }
-                rgb = ObjPixel(e, obj, dispcnt, tx, ty, &alpha);
+                ks[n++] = k0;
+                if (k1 > k0) {
+                    /* (the nearer first; a tie: the left) */
+                    if (k1 * 256 - rel < rel - k0 * 256) {
+                        ks[0] = k1;
+                        ks[n++] = k0;
+                    } else {
+                        ks[n++] = k1;
+                    }
+                }
+                for (i = 0; i < n && !rgb; i++) {
+                    int tx, ty;
+
+                    if (obj->affine) {
+                        s32 dx = ks[i] - obj->boxW / 2;
+
+                        tx = ((obj->pa * dx + obj->pb * dy) >> 8) + obj->w / 2;
+                        ty = ((obj->pc * dx + obj->pd * dy) >> 8) + obj->h / 2;
+                    } else {
+                        tx = obj->hflip ? obj->w - 1 - ks[i] : ks[i];
+                        ty = obj->vflip ? obj->h - 1 - ly : ly;
+                    }
+                    if (tx < 0 || ty < 0 || tx >= obj->w || ty >= obj->h) {
+                        continue;
+                    }
+                    rgb = ObjPixel(e, obj, dispcnt, tx, ty, &alpha);
+                }
                 if (rgb) {
                     PutObjPixel(obj, out, x, rgb, alpha);
                 }
