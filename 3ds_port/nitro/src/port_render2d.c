@@ -4046,132 +4046,56 @@ static BOOL DrawObjs(const Engine *e, const ObjFrame *f, u32 dispcnt, int y, Obj
                 out->x1 = (short)x1;
             }
             for (x = x0; x < x1; x++) {
+                /* The pixel covers [rel - 160, rel + 160) of the box, in
+                 * 1/256 pixels from its left pixel's middle: one or two of
+                 * the pixels the DS would draw there (pixel k's middle at
+                 * k * 256). Drawn as the nearer of those that's shown, so
+                 * every pixel the DS shows lands in one drawn (no holes
+                 * where squeeze steps past a column) and nothing is drawn
+                 * the DS wouldn't show. */
                 s32 rel = mid + (x * 256 + 128 - mid) * 5 / 4 - 128 - obj->ox * 256;
-                int tx, ty, alpha;
-                u16 rgb;
+                int k0 = -((160 - rel) >> 8), k1 = -((-160 - rel) >> 8) - 1;
+                int ks[2], n = 0, i, alpha = 0;
+                u16 rgb = 0;
 
                 if (out->color[x] & OPAQUE) {
                     continue;
                 }
-                if (obj->affine) {
-                    s32 dx = rel - (obj->boxW / 2) * 256;
-                    s32 fx = ((obj->pa * dx) >> 8) + obj->pb * dy;
-                    s32 fy = ((obj->pc * dx) >> 8) + obj->pd * dy;
-
-                    tx = (fx >> 8) + obj->w / 2;
-                    ty = (fy >> 8) + obj->h / 2;
-                } else {
-                    tx = rel >> 8;
-                    ty = ly;
-                    if (obj->hflip) {
-                        tx = obj->w - 1 - tx;
-                    }
-                    if (obj->vflip) {
-                        ty = obj->h - 1 - ty;
-                    }
+                if (k0 < 0) {
+                    k0 = 0;
                 }
-                if (tx < 0 || ty < 0 || tx >= obj->w || ty >= obj->h) {
+                if (k1 > obj->boxW - 1) {
+                    k1 = obj->boxW - 1;
+                }
+                if (k0 > k1) {
                     continue;
                 }
-                rgb = ObjPixel(e, obj, dispcnt, tx, ty, &alpha);
-                /* Each destination pixel maps ~5/4 source texels apart
-                 * (4/5 as wide). Nearest alone skips every fifth column
-                 * under an identity affine (0,1,2,3,5,…): an opaque
-                 * texel is missed and the pixel stays index 0 — the
-                 * trainer battle intro's Poké Ball went see-through in
-                 * places while it spun and grew. When the nearest hit is
-                 * inside the graphic but clear, walk every source texel
-                 * covered by the dest pixel's squeeze span
-                 * [rel − 160, rel + 160] (padded by at most half a source
-                 * texel, never past the next dest sample), and with
-                 * rotation also about half a source texel along the
-                 * affine's second axis (pb/pd). Take the first opaque. */
-                if (!rgb) {
-                    /* Dest coverage in squeeze-rel: halfway to the
-                     * neighbouring dest samples, [rel − 160, rel + 160].
-                     * Source columns have unit width; pad by half a
-                     * source texel so a column whose area meets that
-                     * segment is included, without walking a full extra
-                     * pixel past the footprint. With rotation the dest
-                     * pixel also covers about half a source texel along
-                     * the affine's second axis (pb/pd): walk that too. */
-                    int scale = 256, vscale = 256;
-                    s32 pad, vpad, r0, r1, dyMid, dy0, dy1;
-                    int n, nv, i, j;
+                ks[n++] = k0;
+                if (k1 > k0) {
+                    /* (the nearer first; a tie: the left) */
+                    if (k1 * 256 - rel < rel - k0 * 256) {
+                        ks[0] = k1;
+                        ks[n++] = k0;
+                    } else {
+                        ks[n++] = k1;
+                    }
+                }
+                for (i = 0; i < n && !rgb; i++) {
+                    int tx, ty;
 
                     if (obj->affine) {
-                        scale = abs(obj->pa);
-                        if (abs(obj->pc) > scale) {
-                            scale = abs(obj->pc);
-                        }
-                        vscale = abs(obj->pb);
-                        if (abs(obj->pd) > vscale) {
-                            vscale = abs(obj->pd);
-                        }
-                        if (scale < 1) {
-                            scale = 1;
-                        }
-                        if (vscale < 1) {
-                            vscale = 1;
-                        }
-                    }
-                    pad = (128 * 256 + scale - 1) / scale;
-                    if (pad > 160) {
-                        pad = 160;   /* not past the neighbouring dest sample */
-                    }
-                    r0 = rel - 160 - pad;
-                    r1 = rel + 160 + pad;
-                    /* dy is whole pixels; pb*dy is 8.8. Half a source
-                     * texel along (pb,pd) is ±vpad in (dy << 8). */
-                    dyMid = dy * 256;
-                    vpad = (128 * 256 + vscale - 1) / vscale;
-                    if (vpad > 128) {
-                        vpad = 128;   /* at most half a dest pixel */
-                    }
-                    dy0 = dyMid - (obj->affine ? vpad : 0);
-                    dy1 = dyMid + (obj->affine ? vpad : 0);
-                    n = (r1 - r0) / 64;
-                    if (n < 1) {
-                        n = 1;
-                    }
-                    nv = obj->affine ? (dy1 - dy0) / 64 : 0;
-                    if (nv < 1) {
-                        nv = 1;
-                    }
-                    for (i = 0; i <= n && !rgb; i++) {
-                        s32 r = r0 + (s32)(((s64)(r1 - r0) * i) / n);
+                        s32 dx = ks[i] - obj->boxW / 2;
 
-                        for (j = 0; j <= nv; j++) {
-                            s32 dyFp = dy0 + (s32)(((s64)(dy1 - dy0) * j) / nv);
-                            int tx2, ty2;
-
-                            if (obj->affine) {
-                                s32 dx2 = r - (obj->boxW / 2) * 256;
-                                s32 fx2 = ((obj->pa * dx2) >> 8) + ((obj->pb * dyFp) >> 8);
-                                s32 fy2 = ((obj->pc * dx2) >> 8) + ((obj->pd * dyFp) >> 8);
-
-                                tx2 = (fx2 >> 8) + obj->w / 2;
-                                ty2 = (fy2 >> 8) + obj->h / 2;
-                            } else {
-                                tx2 = r >> 8;
-                                ty2 = ly;
-                                if (obj->hflip) {
-                                    tx2 = obj->w - 1 - tx2;
-                                }
-                                if (obj->vflip) {
-                                    ty2 = obj->h - 1 - ty2;
-                                }
-                            }
-                            if (tx2 < 0 || ty2 < 0 || tx2 >= obj->w || ty2 >= obj->h ||
-                                (tx2 == tx && ty2 == ty)) {
-                                continue;
-                            }
-                            rgb = ObjPixel(e, obj, dispcnt, tx2, ty2, &alpha);
-                            if (rgb) {
-                                break;
-                            }
-                        }
+                        tx = ((obj->pa * dx + obj->pb * dy) >> 8) + obj->w / 2;
+                        ty = ((obj->pc * dx + obj->pd * dy) >> 8) + obj->h / 2;
+                    } else {
+                        tx = obj->hflip ? obj->w - 1 - ks[i] : ks[i];
+                        ty = obj->vflip ? obj->h - 1 - ly : ly;
                     }
+                    if (tx < 0 || ty < 0 || tx >= obj->w || ty >= obj->h) {
+                        continue;
+                    }
+                    rgb = ObjPixel(e, obj, dispcnt, tx, ty, &alpha);
                 }
                 if (rgb) {
                     PutObjPixel(obj, out, x, rgb, alpha);
