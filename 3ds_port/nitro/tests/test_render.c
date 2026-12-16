@@ -14,6 +14,7 @@
 #include <nitro_port_wide.h>
 #include <nitro_port_wideart.h>
 #include <unistd.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -4190,6 +4191,110 @@ static void test_gpu_objs(void)
  * BG's map past the DS's lines isn't shown (its leftover tiles), but a
  * line one colour across goes on; the OBJs go on above and below as on a
  * taller screen; an unclipped BG's map goes on; the 3D on every line. */
+/* Squeeze against the DS (NitroRender2DSplit.stretch): squeezed pixel x
+ * covers [mid2 * 128 + (x * 256 - mid2 * 128) * 5 / 4, + 320) of the DS's
+ * line in 1/256 pixels; the DS pixels whose middles fall there are its.
+ * holes: DS pixels shown whose squeezed pixel is clear. extra: squeezed
+ * pixels shown not in the colour of one of their DS pixels shown. */
+static void SqueezeParity(const u16 *ds, const u16 *sq, int y0, int y1, int mid2, int *holes, int *extra)
+{
+    int y, x, sx;
+
+    for (y = y0; y < y1; y++) {
+        const u16 *dl = ds + y * 256, *sl = sq + y * 256;
+
+        for (x = 0; x < 256; x++) {
+            int lo = mid2 * 128 + (x * 256 - mid2 * 128) * 5 / 4;
+            int match = 0;
+
+            for (sx = 0; sx < 256; sx++) {
+                int c = sx * 256 + 128;
+
+                if (c < lo || c >= lo + 320 || !(dl[sx] & 0x8000)) {
+                    continue;
+                }
+                if (!(sl[x] & 0x8000)) {
+                    ++*holes;
+                } else if (sl[x] == dl[sx]) {
+                    match = 1;
+                }
+            }
+            if ((sl[x] & 0x8000) && !match) {
+                ++*extra;
+            }
+        }
+    }
+}
+
+/* SqueezeParity over a 16 x 16 OBJ at (100, 50) drawn through each matrix
+ * of a sweep (normal and double size), plus the matrices that showed holes
+ * in the trainer battle intro's Poké Ball; the OBJ's tiles already loaded. */
+static void SqueezeParitySweep(GXOamAttr *oam, u16 *under, u16 *over, u16 *ds, NitroRender2DSplit *split)
+{
+    /* OAM 8.8 */
+    static const s16 guardMats[][4] = {
+        { 119, 48, -48, 119 }, { 118, 48, -48, 118 }, { 120, 48, -48, 120 },
+        { 119, 47, -47, 119 }, { 119, 49, -49, 119 }, { 237, 95, -95, 237 },
+        { 178, 72, -72, 178 }, { 89, 36, -36, 89 }, { 192, 0, 0, 192 },
+        { 128, 0, 0, 128 }, { 256, 0, 0, 256 }, { 320, 0, 0, 320 },
+    };
+    static const int scales[] = { 96, 128, 192, 256, 320, 512 };   /* 8.8: texels per pixel */
+    int nGuard = (int)(sizeof(guardMats) / sizeof(guardMats[0]));
+    int nSweep = 24 * (int)(sizeof(scales) / sizeof(scales[0]));
+    int caseN, dbl, holes = 0, extra = 0, shown = 0;
+
+    for (dbl = 0; dbl < 2; dbl++) {
+        for (caseN = 0; caseN < nGuard + nSweep; caseN++) {
+            GXOamEffect effect = dbl ? GX_OAM_EFFECT_AFFINE_DOUBLE : GX_OAM_EFFECT_AFFINE;
+            int box = dbl ? 32 : 16, i, m[4];
+            MtxFx22 matrix;
+
+            if (caseN < nGuard) {
+                for (i = 0; i < 4; i++) {
+                    m[i] = guardMats[caseN][i];
+                }
+            } else {
+                int k = caseN - nGuard;
+                double a = (k % 24) * (3.14159265358979 / 12) + 0.07;   /* off the axes */
+                double s = scales[k / 24];
+
+                m[0] = (int)lround(cos(a) * s);
+                m[1] = (int)lround(sin(a) * s);
+                m[2] = (int)lround(-sin(a) * s);
+                m[3] = (int)lround(cos(a) * s);
+            }
+            matrix._00 = (fx32)m[0] << 4;   /* (G2_SetOBJAffine: fx32 >> 4) */
+            matrix._01 = (fx32)m[1] << 4;
+            matrix._10 = (fx32)m[2] << 4;
+            matrix._11 = (fx32)m[3] << 4;
+            MI_CpuFillFast(oam, 0x0200, 128 * sizeof(GXOamAttr));
+            G2_SetOBJAttr(&oam[0], 100, 50, 0, GX_OAM_MODE_NORMAL, FALSE, effect, GX_OAM_SHAPE_16x16,
+                          GX_OAM_COLORMODE_16, 0, 0, 0);
+            G2_SetOBJEffect(&oam[0], effect, 0);
+            G2_SetOBJAffine((GXOamAffine *)&oam[0], &matrix);
+            DC_FlushRange(oam, 128 * sizeof(GXOamAttr));
+            GX_LoadOAM(oam, 0, 128 * sizeof(GXOamAttr));
+            split->stretch = 0;
+            memset(over, 0, 256 * 192 * sizeof(u16));
+            NitroPort_Render2DSplit(0, under, split);
+            memcpy(ds, over, 256 * 192 * sizeof(u16));
+            split->stretch = 1;
+            memset(over, 0, 256 * 192 * sizeof(u16));
+            NitroPort_Render2DSplit(0, under, split);
+            for (i = 0; i < 256 * 192; i++) {
+                shown += (ds[i] & 0x8000) != 0;
+            }
+            SqueezeParity(ds, over, 50, 50 + box, 2 * 100 + box, &holes, &extra);
+        }
+    }
+    CHECK(shown > 0);
+    CHECK(holes == 0);
+    CHECK(extra == 0);
+    if (holes || extra) {
+        printf("squeeze parity: %d holes, %d extra (%d DS pixels shown)\n", holes, extra, shown);
+    }
+}
+
 /* A battle's start stretched over the wider screen (NitroRender2DSplit.
  * stretch): the DS's layout, each OBJ 4/5 as wide round its middle. */
 static void test_stretch_squeeze(void)
@@ -4265,6 +4370,60 @@ static void test_stretch_squeeze(void)
     }
     /* (103 shows most of the DS's pixel 100: 12.5 either side of 116) */
     CHECK(first == 103 && last == 128);
+
+    /* Squeezed OBJs against the DS's: every pixel the DS shows lands in a
+     * squeezed pixel shown, and nothing shown the DS wouldn't (no holes
+     * where squeeze steps past a column, no edges grown over clear
+     * texels), for fine stripes, a two-colour checker and an outlined
+     * ball with a clear seam, rotated and scaled, plain and flipped. */
+    {
+        static u8 tiles[3][4 * 32];
+        static const u16 pltt[16] = { 0, BLUE, RED };
+        static u16 ds[256 * 192];
+        int p, row, col, flip;
+
+        memset(tiles, 0, sizeof(tiles));
+        for (row = 0; row < 16; row++) {
+            for (col = 0; col < 16; col++) {
+                int byte = ((row / 8) * 2 + (col / 8)) * 32 + (row & 7) * 4 + ((col & 7) >> 1);
+                int shift = (col & 1) ? 4 : 0;
+                int dx = 2 * col - 15, dy = 2 * row - 15, d2 = dx * dx + dy * dy;
+                int idx[3];
+
+                idx[0] = (col & 1) ? 1 : 0;                      /* odd columns */
+                idx[1] = ((row ^ col) & 1) ? 0 : 1 + (row & 1);  /* checker, two colours */
+                idx[2] = d2 > 15 * 15 ? 0 : d2 > 12 * 12 ? 2 : row == 7 ? 0 : 1;   /* ball */
+                for (p = 0; p < 3; p++) {
+                    tiles[p][byte] = (u8)(tiles[p][byte] | idx[p] << shift);
+                }
+            }
+        }
+        GX_LoadOBJPltt(pltt, 0, sizeof(pltt));
+        for (p = 0; p < 3; p++) {
+            GX_LoadOBJ(tiles[p], 0, sizeof(tiles[p]));
+            SqueezeParitySweep(oam, under, over, ds, &split);
+            for (flip = 0; flip < 2; flip++) {
+                int holes = 0, extra = 0;
+
+                MI_CpuFillFast(oam, 0x0200, sizeof(oam));
+                G2_SetOBJAttr(&oam[0], 100, 50, 0, GX_OAM_MODE_NORMAL, FALSE,
+                              flip ? GX_OAM_EFFECT_FLIP_HV : GX_OAM_EFFECT_NONE, GX_OAM_SHAPE_16x16,
+                              GX_OAM_COLORMODE_16, 0, 0, 0);
+                DC_FlushRange(oam, sizeof(oam));
+                GX_LoadOAM(oam, 0, sizeof(oam));
+                split.stretch = 0;
+                memset(over, 0, sizeof(over));
+                NitroPort_Render2DSplit(0, under, &split);
+                memcpy(ds, over, sizeof(ds));
+                split.stretch = 1;
+                memset(over, 0, sizeof(over));
+                NitroPort_Render2DSplit(0, under, &split);
+                SqueezeParity(ds, over, 50, 66, 2 * 100 + 16, &holes, &extra);
+                CHECK(holes == 0 && extra == 0);
+            }
+        }
+        GX_LoadOBJPltt(objPltt, 0, sizeof(objPltt));
+    }
 }
 
 /* The grass's battle start (encounter_effect.c's ScreenSlice) on each
