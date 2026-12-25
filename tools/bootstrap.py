@@ -86,6 +86,15 @@ def fetch(dest: Path, url: str, commit: str) -> None:
     """Shallow-fetch exactly one commit (fast: no full history download)."""
     print(f"Fetching {url} @ {commit[:12]} ...")
     if (dest / ".git").exists():  # what an interrupted fetch left
+        if dest.is_symlink():
+            try:
+                shown = dest.relative_to(ROOT)
+            except ValueError:
+                shown = dest
+            sys.exit(
+                f"{shown} is a symlink; refusing to remove it.\n"
+                "Remove the symlink yourself and run again."
+            )
         shutil.rmtree(dest)
     dest.mkdir(parents=True, exist_ok=True)
     git("init", "--quiet", cwd=dest)
