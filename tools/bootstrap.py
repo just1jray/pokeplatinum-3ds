@@ -77,12 +77,16 @@ def git(*args: str, cwd: Path | None = None, capture: bool = False) -> str:
 def current_commit(repo: Path) -> str | None:
     if not (repo / ".git").exists():
         return None
+    if not git("rev-list", "-n", "1", "--all", cwd=repo, capture=True):
+        return None  # no commit yet: an earlier fetch was interrupted
     return git("rev-parse", "HEAD", cwd=repo, capture=True)
 
 
 def fetch(dest: Path, url: str, commit: str) -> None:
     """Shallow-fetch exactly one commit (fast: no full history download)."""
     print(f"Fetching {url} @ {commit[:12]} ...")
+    if (dest / ".git").exists():  # what an interrupted fetch left
+        shutil.rmtree(dest)
     dest.mkdir(parents=True, exist_ok=True)
     git("init", "--quiet", cwd=dest)
     git("remote", "add", "origin", url, cwd=dest)
