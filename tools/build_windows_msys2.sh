@@ -22,7 +22,7 @@ if [ -z "$ROM" ]; then
     echo "Usage: bash $0 'C:\\path\\to\\your\\platinum.nds'"
     exit 1
 fi
-ROM="$(cygpath -u "$ROM")"
+ROM="$(cygpath -au "$ROM")"   # (absolute: the script changes folder below)
 if [ ! -f "$ROM" ]; then
     echo "Can't find the ROM at: $ROM"
     exit 1
