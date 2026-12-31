@@ -4356,6 +4356,31 @@ static BOOL InRange(int v, int lo, int hi)
     return lo <= hi ? (v >= lo && v < hi) : (v >= lo || v < hi);
 }
 
+/* (Engine.squeeze) A window that doesn't reach the DS's left or right edge
+ * (Flash's circle: its chords on each line) drawn 4/5 as wide round the
+ * middle, so a battle's start's 1.5625× stretch leaves it the field's size
+ * (1.25×, as the sprites). A window from the left edge (ScreenSlice) is
+ * left alone: stretched to the screen's sides. */
+static void SqueezeWindowRange(int *lo, int *hi)
+{
+    int mid = W / 2, a = *lo, b = *hi;
+
+    if (a >= b || a <= 0 || b >= W) {
+        return;
+    }
+    *lo = mid + (a - mid) * 4 / 5;
+    *hi = mid + (b - mid) * 4 / 5;
+    if (*lo < 0) {
+        *lo = 0;
+    }
+    if (*hi > W) {
+        *hi = W;
+    }
+    if (*hi < *lo) {
+        *hi = *lo;
+    }
+}
+
 /* Set enable[x] = value for the x in a window's horizontal range (the DS's
  * x, at origin on the canvas; beyond the DS's screen is outside). */
 /* The DS's windows are rectangles of its screen, x lo to hi (hi = 0: its
@@ -4429,7 +4454,7 @@ static void FillRange(u8 *enable, int lo, int hi, u8 value, int origin, int widt
  * walking into Eterna Forest the circle was cut flat at the DS's sides,
  * a band of the lines it covered whole reached the screen's edges, and
  * the lines above and below the DS's had its first and last line's.) */
-static void CircleRange(u8 *enable, const WindowCircle *c, int dsY, u8 value, int origin, int width)
+static void CircleRange(u8 *enable, const WindowCircle *c, int dsY, u8 value, int origin, int width, int squeeze)
 {
     int dy = dsY - c->cy, lo, hi;
     long rr = (long)c->r * c->r, q;
@@ -4457,8 +4482,13 @@ static void CircleRange(u8 *enable, const WindowCircle *c, int dsY, u8 value, in
         }
         half = lo2;
     }
-    lo = origin + c->cx - half;
-    hi = origin + c->cx + half;
+    lo = c->cx - half;
+    hi = c->cx + half;
+    if (squeeze) {
+        SqueezeWindowRange(&lo, &hi);   /* (a battle's start: Flash / a fade's circle) */
+    }
+    lo += origin;
+    hi += origin;
     if (lo < 0) {
         lo = 0;
     }
@@ -4954,10 +4984,28 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
         /* A BG the compositor draws itself (NitroRender2DSplit.gpuBgs):
          * left out, with what it needs to draw it. */
         if (split->has3d && split->gpuBgs && (split->gpuCircleOn != 3 || e->bandBg >= 0)) {
-            int gb = split->gpuCircleOn == 3 ? e->bandBg : GpuBgOf(io, e->oam, e->lines != NULL, split->gpuBgs);
+            int gb, lines = e->lines != NULL;
 
-            if (gb < 0 && split->gpuCircleOn != 3) {
-                gb = GpuBgEmptyWindowOf(io, e->oam, e->lines != NULL, split->gpuBgs);
+            if (split->gpuCircleOn == 3) {
+                gb = e->bandBg;
+            } else if (split->stretch) {
+                /* (a battle's start: ScreenSlice's windows and H-blank would
+                 * keep the weather in the stretched picture, where Eterna
+                 * Forest's patches of light grew; leave it out as without
+                 * them, the compositor drawing it a pixel a pixel) */
+                u8 noWin[0x60];
+
+                memcpy(noWin, io, sizeof(noWin));
+                noWin[1] &= (u8)~0xE0;   /* (DISPCNT: windows off) */
+                gb = GpuBgOf(noWin, e->oam, 0, split->gpuBgs);
+                if (gb < 0) {
+                    gb = GpuBgEmptyWindowOf(noWin, e->oam, 0, split->gpuBgs);
+                }
+            } else {
+                gb = GpuBgOf(io, e->oam, lines, split->gpuBgs);
+                if (gb < 0) {
+                    gb = GpuBgEmptyWindowOf(io, e->oam, lines, split->gpuBgs);
+                }
             }
 
             if (gb >= 0 && kind[gb] == BG_TEXT) {
@@ -5193,14 +5241,25 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
                 }
             }
             if ((dispcnt & 0x4000) && e->circles[1].on) {
-                CircleRange(enableLine, &e->circles[1], y - e->top, (winin >> 8) & 0x3F, e->origin, width);
+                CircleRange(enableLine, &e->circles[1], y - e->top, (winin >> 8) & 0x3F, e->origin, width, e->squeeze);
             } else if ((dispcnt & 0x4000) && InRange(y, win1v >> 8, win1v & 0xFF)) {
-                FillRange(enableLine, win1h >> 8, win1h & 0xFF, (winin >> 8) & 0x3F, e->origin, width, split != NULL && split->windowsToEdge);
+                int wlo = win1h >> 8, whi = win1h & 0xFF;
+
+                if (e->squeeze) {
+                    SqueezeWindowRange(&wlo, &whi);
+                }
+                FillRange(enableLine, wlo, whi, (winin >> 8) & 0x3F, e->origin, width,
+                          split != NULL && split->windowsToEdge);
             }
             if ((dispcnt & 0x2000) && e->circles[0].on) {
-                CircleRange(enableLine, &e->circles[0], y - e->top, winin & 0x3F, e->origin, width);
+                CircleRange(enableLine, &e->circles[0], y - e->top, winin & 0x3F, e->origin, width, e->squeeze);
             } else if ((dispcnt & 0x2000) && InRange(y, win0v >> 8, win0v & 0xFF)) {
-                FillRange(enableLine, win0h >> 8, win0h & 0xFF, winin & 0x3F, e->origin, width, split != NULL && split->windowsToEdge);
+                int wlo = win0h >> 8, whi = win0h & 0xFF;
+
+                if (e->squeeze) {
+                    SqueezeWindowRange(&wlo, &whi);
+                }
+                FillRange(enableLine, wlo, whi, winin & 0x3F, e->origin, width, split != NULL && split->windowsToEdge);
             }
         }
 
@@ -7771,12 +7830,24 @@ int NitroPort_Render2DSplitIfChanged(int engine, u16 *under, NitroRender2DSplit 
     __atomic_store_n(&sLastSpritesOnly[e], 0, __ATOMIC_RELEASE);
     if (e == 0 && split->gpuBgs) {
         const State2D *st = &sState[0];
+        const u8 *io = split->snapshot ? st->io : NitroPort_IoReg;
+        const u8 *oam = split->snapshot ? st->oam : NitroPort_Oam;
+        int lines = split->snapshot ? st->lines : NitroPort_LineRegs.active;
 
-        gpuBg = GpuBgOf(split->snapshot ? st->io : NitroPort_IoReg, split->snapshot ? st->oam : NitroPort_Oam,
-                        split->snapshot ? st->lines : NitroPort_LineRegs.active, split->gpuBgs);
-        if (gpuBg < 0) {
-            gpuBg = GpuBgEmptyWindowOf(split->snapshot ? st->io : NitroPort_IoReg, split->snapshot ? st->oam : NitroPort_Oam,
-                                       split->snapshot ? st->lines : NitroPort_LineRegs.active, split->gpuBgs);
+        if (split->stretch) {
+            u8 noWin[0x60];
+
+            memcpy(noWin, io, sizeof(noWin));
+            noWin[1] &= (u8)~0xE0;
+            gpuBg = GpuBgOf(noWin, oam, 0, split->gpuBgs);
+            if (gpuBg < 0) {
+                gpuBg = GpuBgEmptyWindowOf(noWin, oam, 0, split->gpuBgs);
+            }
+        } else {
+            gpuBg = GpuBgOf(io, oam, lines, split->gpuBgs);
+            if (gpuBg < 0) {
+                gpuBg = GpuBgEmptyWindowOf(io, oam, lines, split->gpuBgs);
+            }
         }
     }
     if (e == 0 && !split->gpuObjs) {
