@@ -4672,20 +4672,20 @@ static void test_gpu_spans(void)
  * the compositor draws (gpuBgs: Eterna Forest's patches of light) stays
  * left out even when ScreenSlice's windows and H-blank are on — else it
  * lands in the 256-wide picture and grows with the stretch. And a Flash
- * circle's interior window chords are drawn 4/5 as wide round the middle
- * (as the sprites), so stretched 1.5625× they keep the field's size; a
- * slice window from the left edge is left alone so it still reaches the
- * screen's sides. */
+ * circle's interior window chords / settled BG2 hole are drawn 4/5 as wide
+ * round the middle (as the sprites), so stretched 1.5625× they keep the
+ * field's size; a wipe to the DS's right edge (hi 255) or from the left
+ * is left alone so it still reaches the sides. */
 static void test_stretch_weather_and_flash(void)
 {
     static u8 tiles[2 * 32];
     static u16 map[32 * 32];
     static u16 pltt[16] = { GREY, RED, GREEN, BLUE };
     static uint32_t rgba[256 * 192];
-    static u16 under[256 * 192], over[256 * 192];
+    static u16 under[256 * 192], over[256 * 192], over0[256 * 192];
     static u8 overAlpha[256 * 192];
     NitroRender2DSplit split;
-    int i, x, first, last;
+    int i, x, y, first, last, same;
 
     Reset();
     MakeTile4(tiles + 32, 1);
@@ -4701,6 +4701,7 @@ static void test_stretch_weather_and_flash(void)
     G2_SetBG2Priority(1);
     GX_SetVisiblePlane(GX_PLANEMASK_BG0 | GX_PLANEMASK_BG2);
     G2_SetBlendAlpha(GX_BLEND_PLANEMASK_BG2, GX_BLEND_PLANEMASK_BG0, 6, 10);
+    G2_SetBG2Offset(5, 7);
     for (i = 0; i < 256 * 192; i++) {
         rgba[i] = 0x404040FFu;
     }
@@ -4713,24 +4714,29 @@ static void test_stretch_weather_and_flash(void)
     split.gpuBgs = 1 << 2;
     NitroPort_Render2DSplit(0, under, &split);
     CHECK(split.gpuBgLeftOut == 1 << 2);
+    CHECK(split.gpuBgHofs == 5 && split.gpuBgVofs == 7);
 
     /* ScreenSlice's windows and H-blank (the grass's battle start): still
      * left out — without the fix, GpuBgOf refused lines/windows and the
-     * weather went into the stretched picture. */
+     * weather went into the stretched picture. The scroll stays the one
+     * from before the slices rewrote every BG's offset. */
     SetSliceLines(-FX32_CONST(10.3), 2);
+    G2_SetBG2Offset(11, 0);   /* (as ScreenSlice's V-blank: every BG scrolled) */
     split.gpuSpans = 1;
     NitroPort_Render2DSplit(0, under, &split);
     CHECK(split.gpuBgLeftOut == 1 << 2);
+    CHECK(split.gpuBgHofs == 5 && split.gpuBgVofs == 7);
     for (i = 0, x = 0; i < 256 * 192; i++) {
         x |= over[i] & 0x8000;
     }
     CHECK(x == 0);
     NitroPort_LineRegs.active = 0;
     GX_SetVisibleWnd(GX_WNDMASK_NONE);
+    G2_SetBG2Offset(0, 0);
 
-    /* Flash's circle: window 1 an interior chord on the middle line (not
-     * from the left edge: a slice's). Outside dark (BG2), inside the 3D.
-     * Stretched, the chord is 4/5 as wide round 128. */
+    /* Flash's circle opening: window 1 an interior chord (not from the left
+     * edge). Outside dark (BG2), inside the 3D. Stretched, 4/5 as wide
+     * round 128. */
     Reset();
     MakeTile4(tiles + 32, 1);
     memset(map, 0, sizeof(map));
@@ -4746,7 +4752,6 @@ static void test_stretch_weather_and_flash(void)
     G2_SetBG0Priority(1);
     G2_SetBG2Priority(0);
     GX_SetVisiblePlane(GX_PLANEMASK_BG0 | GX_PLANEMASK_BG2);
-    /* (Flash: dark BG2 outside the circle only; inside, the 3D alone) */
     G2_SetWnd1InsidePlane(GX_WND_PLANEMASK_BG0 | GX_WND_PLANEMASK_BG1 | GX_WND_PLANEMASK_BG3 | GX_WND_PLANEMASK_OBJ,
                           TRUE);
     G2_SetWndOutsidePlane(GX_WND_PLANEMASK_BG2, FALSE);
@@ -4801,7 +4806,55 @@ static void test_stretch_weather_and_flash(void)
     }
     CHECK(first == 0 && last == 199);
 
+    /* a wipe to the DS's right edge (hi 255: the trainer-battle split):
+     * not squeezed — stretched and unstretched match (else a backdrop
+     * strip on the right). */
+    G2_SetWnd1Position(40, 0, 255, 192);
+    split.stretch = 0;
+    NitroPort_Render2DSplit(0, under, &split);
+    memcpy(over0, over, sizeof(over0));
+    split.stretch = 1;
+    NitroPort_Render2DSplit(0, under, &split);
+    for (i = 0, same = 1; i < 256 * 192; i++) {
+        same &= over[i] == over0[i];
+    }
+    CHECK(same);
+
     GX_SetVisibleWnd(GX_WNDMASK_NONE);
+
+    /* Flash settled: window off, the circle is a hole in BG2. Stretched,
+     * the hole is 4/5 as wide round 128 (edge colour fills the sides). */
+    for (y = 0; y < 32; y++) {
+        for (x = 0; x < 32; x++) {
+            map[y * 32 + x] = (x >= 6 && x < 26) ? 0 : 1;   /* clear x 48-207 */
+        }
+    }
+    GX_LoadBG2Scr(map, 0, sizeof(map));
+    split.stretch = 0;
+    NitroPort_Render2DSplit(0, under, &split);
+    first = last = -1;
+    for (x = 0; x < 256; x++) {
+        if (!(over[96 * 256 + x] & 0x8000)) {
+            if (first < 0) {
+                first = x;
+            }
+            last = x;
+        }
+    }
+    CHECK(first == 48 && last == 207);
+
+    split.stretch = 1;
+    NitroPort_Render2DSplit(0, under, &split);
+    first = last = -1;
+    for (x = 0; x < 256; x++) {
+        if (!(over[96 * 256 + x] & 0x8000)) {
+            if (first < 0) {
+                first = x;
+            }
+            last = x;
+        }
+    }
+    CHECK(first == 64 && last == 191);
 }
 
 static void test_tall_field(void)
