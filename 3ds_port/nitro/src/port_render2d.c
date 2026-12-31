@@ -2014,13 +2014,14 @@ static inline __attribute__((always_inline)) void DrawTextBgT(const Engine *e, i
 
     OwnRowStart(&own);
 
-    if (e->width == W && e->origin == 0 && !e->anchorWindows && e->squeeze &&
-        !(dispcnt & 0xE000u)) {
+    if (bg == 2 && e->width == W && e->origin == 0 && !e->anchorWindows && e->squeeze &&
+        NitroPort_DarkFlash()) {
         /* (a battle's start stretched) Flash's dark once settled is a hole
-         * in BG2 with no window (the open/close chords are windows, squeezed
-         * separately): drawn 4/5 as wide round the middle, its edge colour
-         * filling out to the canvas sides, so the stretch keeps the hole
-         * the field's size. */
+         * in BG2 (open/close chords are windows, squeezed separately; a
+         * cave's FADE_TYPE_CIRCLE_OUT may leave window 0 on): drawn 4/5 as
+         * wide round the middle, its edge colour filling out to the canvas
+         * sides, so the stretch keeps the hole the field's size. Only BG2,
+         * and only while dark Flash is on (NitroPort_DarkFlash). */
         int mid = W / 2, x;
         u16 left = TextBgPixel(e, bg, bgcnt, dispcnt, (0 + hofs) & (mapW - 1), ty);
         u16 right = TextBgPixel(e, bg, bgcnt, dispcnt, (W - 1 + hofs) & (mapW - 1), ty);
@@ -4516,7 +4517,7 @@ static void FillRange(u8 *enable, int lo, int hi, u8 value, int origin, int widt
  * walking into Eterna Forest the circle was cut flat at the DS's sides,
  * a band of the lines it covered whole reached the screen's edges, and
  * the lines above and below the DS's had its first and last line's.) */
-static void CircleRange(u8 *enable, const WindowCircle *c, int dsY, u8 value, int origin, int width, int squeeze)
+static void CircleRange(u8 *enable, const WindowCircle *c, int dsY, u8 value, int origin, int width)
 {
     int dy = dsY - c->cy, lo, hi;
     long rr = (long)c->r * c->r, q;
@@ -4546,9 +4547,9 @@ static void CircleRange(u8 *enable, const WindowCircle *c, int dsY, u8 value, in
     }
     lo = c->cx - half;
     hi = c->cx + half;
-    if (squeeze) {
-        SqueezeWindowRange(&lo, &hi);   /* (a battle's start: Flash / a fade's circle) */
-    }
+    /* (no SqueezeWindowRange: a cave's closing circle would step in its
+     * outline where a chord reaches an edge; Flash's chords go through the
+     * window-range path instead) */
     lo += origin;
     hi += origin;
     if (lo < 0) {
@@ -5302,7 +5303,7 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
                 }
             }
             if ((dispcnt & 0x4000) && e->circles[1].on) {
-                CircleRange(enableLine, &e->circles[1], y - e->top, (winin >> 8) & 0x3F, e->origin, width, e->squeeze);
+                CircleRange(enableLine, &e->circles[1], y - e->top, (winin >> 8) & 0x3F, e->origin, width);
             } else if ((dispcnt & 0x4000) && InRange(y, win1v >> 8, win1v & 0xFF)) {
                 int wlo = win1h >> 8, whi = win1h & 0xFF;
 
@@ -5313,7 +5314,7 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
                           split != NULL && split->windowsToEdge);
             }
             if ((dispcnt & 0x2000) && e->circles[0].on) {
-                CircleRange(enableLine, &e->circles[0], y - e->top, winin & 0x3F, e->origin, width, e->squeeze);
+                CircleRange(enableLine, &e->circles[0], y - e->top, winin & 0x3F, e->origin, width);
             } else if ((dispcnt & 0x2000) && InRange(y, win0v >> 8, win0v & 0xFF)) {
                 int wlo = win0h >> 8, whi = win0h & 0xFF;
 

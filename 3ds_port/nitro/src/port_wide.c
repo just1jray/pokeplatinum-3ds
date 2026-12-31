@@ -472,6 +472,7 @@ int NitroPort_WideParts(int engine, NitroWidePart *out)
 
 static int sWideExtra;
 static unsigned sRepeating;   /* (NitroPort_RepeatingBg: engine A's BGs, a bit each) */
+static volatile int sDarkFlash;   /* (NitroPort_SetDarkFlash) */
 
 void NitroPort_RepeatingBg(int bg, int on)
 {
@@ -496,6 +497,16 @@ int NitroPort_RepeatingBgs(void)
     laidOut = sPartCount[0] > 0;
     unlock();
     return laidOut ? 0 : (int)bgs;
+}
+
+void NitroPort_SetDarkFlash(int on)
+{
+    __atomic_store_n(&sDarkFlash, on != 0, __ATOMIC_RELEASE);
+}
+
+int NitroPort_DarkFlash(void)
+{
+    return __atomic_load_n(&sDarkFlash, __ATOMIC_ACQUIRE);
 }
 
 void NitroPort_SetWideScreen(int extra)

@@ -82,6 +82,7 @@ static void Reset(void)
     MI_CpuClearFast(NitroPort_Pltt, 0x800);
     GX_DispOn();
     GXS_DispOn();
+    NitroPort_SetDarkFlash(0);
 }
 
 /* One 4bpp tile filled with colour index `index`, with index 2 in its top
@@ -4823,7 +4824,9 @@ static void test_stretch_weather_and_flash(void)
     GX_SetVisibleWnd(GX_WNDMASK_NONE);
 
     /* Flash settled: window off, the circle is a hole in BG2. Stretched,
-     * the hole is 4/5 as wide round 128 (edge colour fills the sides). */
+     * the hole is 4/5 as wide round 128 (edge colour fills the sides) —
+     * only while dark Flash is on, and only for BG2. */
+    NitroPort_SetDarkFlash(1);
     for (y = 0; y < 32; y++) {
         for (x = 0; x < 32; x++) {
             map[y * 32 + x] = (x >= 6 && x < 26) ? 0 : 1;   /* clear x 48-207 */
@@ -4855,6 +4858,161 @@ static void test_stretch_weather_and_flash(void)
         }
     }
     CHECK(first == 64 && last == 191);
+
+    /* Wild cave starts end with FADE_TYPE_CIRCLE_OUT: window 0 on over the
+     * settled hole (inside the circle: the field, BG2 included). Still
+     * squeezed (dark Flash, BG2). */
+    G2_SetWnd0InsidePlane(GX_WND_PLANEMASK_BG0 | GX_WND_PLANEMASK_BG1 | GX_WND_PLANEMASK_BG2 |
+                              GX_WND_PLANEMASK_BG3 | GX_WND_PLANEMASK_OBJ,
+                          TRUE);
+    G2_SetWndOutsidePlane(GX_WND_PLANEMASK_NONE, FALSE);
+    NitroPort_SetWindowCircle(0, 0, 128, 96, 200);   /* covers row 96 whole */
+    GX_SetVisibleWnd(GX_WNDMASK_W0);
+    NitroPort_Render2DSplit(0, under, &split);
+    first = last = -1;
+    for (x = 0; x < 256; x++) {
+        if (!(over[96 * 256 + x] & 0x8000)) {
+            if (first < 0) {
+                first = x;
+            }
+            last = x;
+        }
+    }
+    CHECK(first == 64 && last == 191);
+    NitroPort_SetWindowCircle(0, 0, 0, 0, -1);
+    GX_SetVisibleWnd(GX_WNDMASK_NONE);
+    NitroPort_SetDarkFlash(0);
+
+    /* Plain BG1 and BG3 under stretch with windows off: unchanged (the
+     * 4/5 path is BG2 + dark Flash only). Grass battle starts have windows
+     * off for their opening frames; trainer water/cave wipes use BG3. */
+    {
+        static u8 tiles13[3 * 32];
+        static u16 map1[32 * 32], map3[32 * 32];
+
+        Reset();
+        MakeTile4(tiles13 + 32, 1);
+        MakeTile4(tiles13 + 64, 2);
+        memset(map1, 0, sizeof(map1));
+        memset(map3, 0, sizeof(map3));
+        for (x = 0; x < 32; x++) {
+            map1[12 * 32 + x] = (x & 1) ? 1 : 0;   /* stripe on row 96 */
+            map3[0] = 1;
+            map3[1] = 1;   /* opaque run at x 0..15 */
+        }
+        GX_SetGraphicsMode(GX_DISPMODE_GRAPHICS, GX_BGMODE_0, GX_BG0_AS_3D);
+        G2_SetBG1Control(GX_BG_SCRSIZE_TEXT_256x256, GX_BG_COLORMODE_16, GX_BG_SCRBASE_0x0000,
+                         GX_BG_CHARBASE_0x04000, GX_BG_EXTPLTT_01);
+        G2_SetBG3ControlText(GX_BG_SCRSIZE_TEXT_256x256, GX_BG_COLORMODE_16, GX_BG_SCRBASE_0x1000,
+                             GX_BG_CHARBASE_0x04000);
+        GX_LoadBG1Char(tiles13, 0, sizeof(tiles13));
+        GX_LoadBG3Char(tiles13, 0, sizeof(tiles13));
+        GX_LoadBG1Scr(map1, 0, sizeof(map1));
+        GX_LoadBG3Scr(map3, 0, sizeof(map3));
+        GX_LoadBGPltt(pltt, 0, sizeof(pltt));
+        G2_SetBG0Priority(3);
+        G2_SetBG1Priority(1);
+        G2_SetBG3Priority(0);
+        GX_SetVisiblePlane(GX_PLANEMASK_BG0 | GX_PLANEMASK_BG1 | GX_PLANEMASK_BG3);
+        for (i = 0; i < 256 * 192; i++) {
+            rgba[i] = 0x404040FFu;
+        }
+        NitroPort_Gx3dPublishRGBA8(rgba, 256 * 192);
+        memset(&split, 0, sizeof(split));
+        split.over = over;
+        split.overAlpha = overAlpha;
+        split.stretch = 0;
+        NitroPort_Render2DSplit(0, under, &split);
+        memcpy(over0, over, sizeof(over0));
+        split.stretch = 1;
+        NitroPort_Render2DSplit(0, under, &split);
+        for (i = 0, same = 1; i < 256 * 192; i++) {
+            same &= over[i] == over0[i];
+        }
+        CHECK(same);
+    }
+
+    /* A cave's closing circle (NitroPort_SetWindowCircle): under stretch its
+     * outline matches the unstretched one (no step where CircleRange used
+     * to squeeze interior chords but leave edge ones alone). */
+    {
+        int r, rowA, rowB, lo[2], hi[2], loS[2], hiS[2];
+
+        Reset();
+        MakeTile4(tiles + 32, 1);
+        memset(map, 0, sizeof(map));
+        for (i = 0; i < 32 * 32; i++) {
+            map[i] = 1;
+        }
+        GX_SetGraphicsMode(GX_DISPMODE_GRAPHICS, GX_BGMODE_0, GX_BG0_AS_3D);
+        G2_SetBG2ControlText(GX_BG_SCRSIZE_TEXT_256x256, GX_BG_COLORMODE_16, GX_BG_SCRBASE_0x0800,
+                             GX_BG_CHARBASE_0x04000);
+        GX_LoadBG2Char(tiles, 0, sizeof(tiles));
+        GX_LoadBG2Scr(map, 0, sizeof(map));
+        GX_LoadBGPltt(pltt, 0, sizeof(pltt));
+        G2_SetBG0Priority(1);
+        G2_SetBG2Priority(0);
+        GX_SetVisiblePlane(GX_PLANEMASK_BG0 | GX_PLANEMASK_BG2);
+        G2_SetWnd0InsidePlane(GX_WND_PLANEMASK_BG0 | GX_WND_PLANEMASK_BG1 | GX_WND_PLANEMASK_BG3 | GX_WND_PLANEMASK_OBJ,
+                              TRUE);
+        G2_SetWndOutsidePlane(GX_WND_PLANEMASK_BG2, FALSE);
+        GX_SetVisibleWnd(GX_WNDMASK_W0);
+        for (i = 0; i < 256 * 192; i++) {
+            rgba[i] = 0x404040FFu;
+        }
+        NitroPort_Gx3dPublishRGBA8(rgba, 256 * 192);
+        memset(&split, 0, sizeof(split));
+        split.over = over;
+        split.overAlpha = overAlpha;
+
+        for (r = 0; r < 2; r++) {
+            int radius = r == 0 ? 149 : 140;
+
+            rowA = r == 0 ? 0 : 36;
+            rowB = r == 0 ? 24 : 42;
+            NitroPort_SetWindowCircle(0, 0, 128, 96, radius);
+            split.stretch = 0;
+            NitroPort_Render2DSplit(0, under, &split);
+            lo[0] = hi[0] = lo[1] = hi[1] = -1;
+            for (x = 0; x < 256; x++) {
+                if (!(over[rowA * 256 + x] & 0x8000)) {
+                    if (lo[0] < 0) {
+                        lo[0] = x;
+                    }
+                    hi[0] = x;
+                }
+                if (!(over[rowB * 256 + x] & 0x8000)) {
+                    if (lo[1] < 0) {
+                        lo[1] = x;
+                    }
+                    hi[1] = x;
+                }
+            }
+            split.stretch = 1;
+            NitroPort_Render2DSplit(0, under, &split);
+            loS[0] = hiS[0] = loS[1] = hiS[1] = -1;
+            for (x = 0; x < 256; x++) {
+                if (!(over[rowA * 256 + x] & 0x8000)) {
+                    if (loS[0] < 0) {
+                        loS[0] = x;
+                    }
+                    hiS[0] = x;
+                }
+                if (!(over[rowB * 256 + x] & 0x8000)) {
+                    if (loS[1] < 0) {
+                        loS[1] = x;
+                    }
+                    hiS[1] = x;
+                }
+            }
+            CHECK(loS[0] == lo[0] && hiS[0] == hi[0]);
+            CHECK(loS[1] == lo[1] && hiS[1] == hi[1]);
+            /* And the outline is monotonic toward the centre: the nearer
+             * row's hole is at least as wide. */
+            CHECK(lo[1] <= lo[0] && hi[1] >= hi[0]);
+        }
+        NitroPort_SetWindowCircle(0, 0, 0, 0, -1);
+    }
 }
 
 static void test_tall_field(void)
