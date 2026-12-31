@@ -593,6 +593,39 @@ static int GpuBgEmptyWindowOf(const u8 *io, const u8 *oam, int lines, int wanted
     return GpuBgOutsideBandOf(io, oam, lines, wanted);
 }
 
+/* The weather BG the compositor draws (gpuBgs), as drawing would find.
+ * Under stretch, ScreenSlice's windows and H-blank are ignored so it stays
+ * left out (else Eterna Forest's patches of light grew in the stretched
+ * picture). */
+static int GpuBgForSplit(const u8 *io, const u8 *oam, int lines, int wanted, int stretch)
+{
+    int gb;
+
+    if (wanted == 0) {
+        return -1;
+    }
+    if (stretch) {
+        u8 noWin[0x60];
+
+        memcpy(noWin, io, sizeof(noWin));
+        noWin[1] &= (u8)~0xE0;   /* (DISPCNT: windows off) */
+        return GpuBgOf(noWin, oam, 0, wanted);
+    }
+    gb = GpuBgOf(io, oam, lines, wanted);
+    if (gb < 0) {
+        gb = GpuBgEmptyWindowOf(io, oam, lines, wanted);
+    }
+    return gb;
+}
+
+/* (stretch) The weather BG's scroll from before ScreenSlice rewrote it:
+ * H-blank sets every BG's offset to the slice's, so the compositor's one
+ * scroll would jump with the slices. */
+static struct {
+    int valid, bg;
+    u16 hofs, vofs;
+} sStretchWeatherScroll;
+
 /* (GpuSignOf) The rows of tiles of a 256 x 256 text BG of engine A's map
  * with anything shown in them (a tile with a pixel not 0): a bit each, row
  * 0 the lowest. vram: its maps and tiles. */
@@ -1981,6 +2014,34 @@ static inline __attribute__((always_inline)) void DrawTextBgT(const Engine *e, i
 
     OwnRowStart(&own);
 
+    if (bg == 2 && e->width == W && e->origin == 0 && !e->anchorWindows && e->squeeze &&
+        NitroPort_DarkFlash()) {
+        /* (a battle's start stretched) Flash's dark once settled is a hole
+         * in BG2 (open/close chords are windows, squeezed separately; a
+         * cave's FADE_TYPE_CIRCLE_OUT may leave window 0 on): drawn 4/5 as
+         * wide round the middle, its edge colour filling out to the canvas
+         * sides, so the stretch keeps the hole the field's size. Only BG2,
+         * and only while dark Flash is on (NitroPort_DarkFlash). */
+        int mid = W / 2, x;
+        u16 left = TextBgPixel(e, bg, bgcnt, dispcnt, (0 + hofs) & (mapW - 1), ty);
+        u16 right = TextBgPixel(e, bg, bgcnt, dispcnt, (W - 1 + hofs) & (mapW - 1), ty);
+
+        for (x = 0; x < W; x++) {
+            int src = mid + (x - mid) * 5 / 4;
+            u16 c;
+
+            if (src < 0) {
+                c = left;
+            } else if (src >= W) {
+                c = right;
+            } else {
+                c = TextBgPixel(e, bg, bgcnt, dispcnt, (src + hofs) & (mapW - 1), ty);
+            }
+            PUT(x, c, flags);
+        }
+        t->filled = filled;
+        return;
+    }
     if (e->width == W && e->origin == 0 && !e->anchorWindows) {
         /* the DS's own screen: one run */
         segs[0].x0 = 0;
@@ -4356,6 +4417,33 @@ static BOOL InRange(int v, int lo, int hi)
     return lo <= hi ? (v >= lo && v < hi) : (v >= lo || v < hi);
 }
 
+/* (Engine.squeeze) A window that doesn't reach the DS's left or right edge
+ * (Flash's circle: its chords on each line) drawn 4/5 as wide round the
+ * middle, so a battle's start's 1.5625× stretch leaves it the field's size
+ * (1.25×, as the sprites). A window from the left edge (ScreenSlice) or to
+ * the right edge (WIN0H's hi is 8-bit: the game writes 255 for the DS's
+ * right, e.g. the trainer-battle split wipe) is left alone: stretched to
+ * the screen's sides. */
+static void SqueezeWindowRange(int *lo, int *hi)
+{
+    int mid = W / 2, a = *lo, b = *hi;
+
+    if (a >= b || a <= 0 || b >= W - 1) {
+        return;
+    }
+    *lo = mid + (a - mid) * 4 / 5;
+    *hi = mid + (b - mid) * 4 / 5;
+    if (*lo < 0) {
+        *lo = 0;
+    }
+    if (*hi > W) {
+        *hi = W;
+    }
+    if (*hi < *lo) {
+        *hi = *lo;
+    }
+}
+
 /* Set enable[x] = value for the x in a window's horizontal range (the DS's
  * x, at origin on the canvas; beyond the DS's screen is outside). */
 /* The DS's windows are rectangles of its screen, x lo to hi (hi = 0: its
@@ -4457,8 +4545,13 @@ static void CircleRange(u8 *enable, const WindowCircle *c, int dsY, u8 value, in
         }
         half = lo2;
     }
-    lo = origin + c->cx - half;
-    hi = origin + c->cx + half;
+    lo = c->cx - half;
+    hi = c->cx + half;
+    /* (no SqueezeWindowRange: a cave's closing circle would step in its
+     * outline where a chord reaches an edge; Flash's chords go through the
+     * window-range path instead) */
+    lo += origin;
+    hi += origin;
     if (lo < 0) {
         lo = 0;
     }
@@ -4954,27 +5047,44 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
         /* A BG the compositor draws itself (NitroRender2DSplit.gpuBgs):
          * left out, with what it needs to draw it. */
         if (split->has3d && split->gpuBgs && (split->gpuCircleOn != 3 || e->bandBg >= 0)) {
-            int gb = split->gpuCircleOn == 3 ? e->bandBg : GpuBgOf(io, e->oam, e->lines != NULL, split->gpuBgs);
-
-            if (gb < 0 && split->gpuCircleOn != 3) {
-                gb = GpuBgEmptyWindowOf(io, e->oam, e->lines != NULL, split->gpuBgs);
-            }
+            int gb = split->gpuCircleOn == 3
+                         ? e->bandBg
+                         : GpuBgForSplit(io, e->oam, e->lines != NULL, split->gpuBgs, split->stretch);
 
             if (gb >= 0 && kind[gb] == BG_TEXT) {
                 u64 key = BgKeyCached(e, gb, BG_TEXT, bgcnt[gb], dispcnt);
                 u32 i;
+                u16 hofs = Rd16(io, 0x10 + gb * 4) & 0x1FF;
+                u16 vofs = Rd16(io, 0x12 + gb * 4) & 0x1FF;
 
                 for (i = 0; i < 0x200; i += 4) {
                     key = (key ^ Rd32(e->bgPltt, i)) * 0x100000001B3ull;
                 }
+                /* (stretch: keep the scroll from before ScreenSlice rewrote
+                 * every BG's offset; else the weather jumped with the slices) */
+                if (split->stretch) {
+                    if (e->lines == NULL) {
+                        sStretchWeatherScroll.valid = 1;
+                        sStretchWeatherScroll.bg = gb;
+                        sStretchWeatherScroll.hofs = hofs;
+                        sStretchWeatherScroll.vofs = vofs;
+                    } else if (sStretchWeatherScroll.valid && sStretchWeatherScroll.bg == gb) {
+                        hofs = sStretchWeatherScroll.hofs;
+                        vofs = sStretchWeatherScroll.vofs;
+                    }
+                } else {
+                    sStretchWeatherScroll.valid = 0;
+                }
                 split->gpuBgLeftOut = 1 << gb;
                 split->gpuBgEva = eva;
                 split->gpuBgEvb = evb;
-                split->gpuBgHofs = Rd16(io, 0x10 + gb * 4) & 0x1FF;
-                split->gpuBgVofs = Rd16(io, 0x12 + gb * 4) & 0x1FF;
+                split->gpuBgHofs = hofs;
+                split->gpuBgVofs = vofs;
                 split->gpuBgKey = key;
                 kind[gb] = BG_NONE;
             }
+        } else if (split == NULL || !split->stretch) {
+            sStretchWeatherScroll.valid = 0;
         }
         /* A band of a BG the compositor draws itself, as it scrolls
          * (NitroRender2DSplit.gpuSigns: the place name sign): left out, with
@@ -5195,12 +5305,23 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
             if ((dispcnt & 0x4000) && e->circles[1].on) {
                 CircleRange(enableLine, &e->circles[1], y - e->top, (winin >> 8) & 0x3F, e->origin, width);
             } else if ((dispcnt & 0x4000) && InRange(y, win1v >> 8, win1v & 0xFF)) {
-                FillRange(enableLine, win1h >> 8, win1h & 0xFF, (winin >> 8) & 0x3F, e->origin, width, split != NULL && split->windowsToEdge);
+                int wlo = win1h >> 8, whi = win1h & 0xFF;
+
+                if (e->squeeze) {
+                    SqueezeWindowRange(&wlo, &whi);
+                }
+                FillRange(enableLine, wlo, whi, (winin >> 8) & 0x3F, e->origin, width,
+                          split != NULL && split->windowsToEdge);
             }
             if ((dispcnt & 0x2000) && e->circles[0].on) {
                 CircleRange(enableLine, &e->circles[0], y - e->top, winin & 0x3F, e->origin, width);
             } else if ((dispcnt & 0x2000) && InRange(y, win0v >> 8, win0v & 0xFF)) {
-                FillRange(enableLine, win0h >> 8, win0h & 0xFF, winin & 0x3F, e->origin, width, split != NULL && split->windowsToEdge);
+                int wlo = win0h >> 8, whi = win0h & 0xFF;
+
+                if (e->squeeze) {
+                    SqueezeWindowRange(&wlo, &whi);
+                }
+                FillRange(enableLine, wlo, whi, winin & 0x3F, e->origin, width, split != NULL && split->windowsToEdge);
             }
         }
 
@@ -7772,12 +7893,8 @@ int NitroPort_Render2DSplitIfChanged(int engine, u16 *under, NitroRender2DSplit 
     if (e == 0 && split->gpuBgs) {
         const State2D *st = &sState[0];
 
-        gpuBg = GpuBgOf(split->snapshot ? st->io : NitroPort_IoReg, split->snapshot ? st->oam : NitroPort_Oam,
-                        split->snapshot ? st->lines : NitroPort_LineRegs.active, split->gpuBgs);
-        if (gpuBg < 0) {
-            gpuBg = GpuBgEmptyWindowOf(split->snapshot ? st->io : NitroPort_IoReg, split->snapshot ? st->oam : NitroPort_Oam,
-                                       split->snapshot ? st->lines : NitroPort_LineRegs.active, split->gpuBgs);
-        }
+        gpuBg = GpuBgForSplit(split->snapshot ? st->io : NitroPort_IoReg, split->snapshot ? st->oam : NitroPort_Oam,
+                              split->snapshot ? st->lines : NitroPort_LineRegs.active, split->gpuBgs, split->stretch);
     }
     if (e == 0 && !split->gpuObjs) {
         sGpuObjsRefused = 0;

@@ -277,6 +277,13 @@ void NitroPort_RepeatingBg(int bg, int on);
  * loaded, not the battle's, no screen laid out in parts); 0 otherwise. */
 int NitroPort_RepeatingBgs(void);
 
+/* (the game: patches/pokeplatinum/0047, OVERWORLD_WEATHER_DARK_FLASH) The
+ * field's dark Flash weather or field effect is on: its BG2 is a hole of
+ * light in the dark, not a repeating pattern. Under a battle's start's
+ * stretch the renderer draws that BG 4/5 as wide round the middle. */
+void NitroPort_SetDarkFlash(int on);
+int NitroPort_DarkFlash(void);
+
 /* (the game: patch 0054, screen_fade_funcs.c) A window (0 or 1) of an
  * engine shaped by the game's circle fades (the screen closing or opening
  * round the middle: walking into Eterna Forest): the circle's middle
